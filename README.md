@@ -12,47 +12,19 @@ Deploy a complete, scalable workflow automation system with n8n, Redis queue man
 
 ## 🏗️ Architecture Overview
 
-```
-┌─────────────────────────────────────────────────────────────────┐
-│                       INTERNET / USERS                          │
-└──────────────────────────┬──────────────────────────────────────┘
-                           │
-                    ┌──────▼──────┐
-                    │ CADDY       │
-                    │ Reverse     │
-                    │ Proxy +     │
-                    │ SSL/TLS     │
-                    │ localhost:  │
-                    │ 80, 443     │
-                    └──────┬──────┘
-                           │
-              ┌────────────▼────────────┐
-              │                         │
-        ┌─────▼──────┐          ┌──────▼─────┐
-        │ N8N Main   │          │ N8N Worker │
-        │ Instance   │          │ Process    │
-        │ :5678      │          │            │
-        │            │          │ (scales    │
-        │ • UI       │          │  to multi) │
-        │ • API      │          │            │
-        │ • Triggers │          │ Executes   │
-        │            │          │ jobs from  │
-        └──────┬─────┘          └──────┬─────┘
-               │                       │
-        ┌──────▼───────────────────────▼──────┐
-        │         REDIS QUEUE                 │
-        │  • Job Distribution                 │
-        │  • Retry Handling                   │
-        │  • Execution Tracking               │
-        └──────┬──────────────────────────────┘
-               │
-        ┌──────▼──────────────────┐
-        │   POSTGRESQL DATABASE   │
-        │  • Workflow Storage     │
-        │  • Execution History    │
-        │  • Credentials & Data   │
-        └───────────────────────┘
-```
+<div align="center">
+
+![n8n Architecture Diagram](n8n-architecture-design.png)
+
+</div>
+
+**How it works:**
+1. **User** → Accesses n8n through the web browser
+2. **Reverse Proxy (Caddy)** → Handles SSL/TLS termination and routes traffic
+3. **Main n8n Instance** → Manages UI, API, triggers, and queues jobs
+4. **Storage (PostgreSQL)** → Persists workflows, credentials, and execution data
+5. **Queueing (Redis)** → Distributes jobs to available workers
+6. **Worker Cluster** → Executes workflows in parallel, scales horizontally
 
 ## ✨ Key Features
 
