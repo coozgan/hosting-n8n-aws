@@ -324,11 +324,3 @@ POSTGRES_DB                 # Database name (default: postgres)
 5. **Logging** - Keep detailed logs but implement log rotation to prevent disk issues
 
 ---
-
-<div align="center">
-
-**Ready to automate at scale?** 🚀
-
-*Deploy complex workflows with confidence using distributed execution* ⚡
-
-</div># hosting-n8n-aws
