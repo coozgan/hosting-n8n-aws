@@ -1,0 +1,172 @@
+# Self-Hosted n8n Stack with Distributed Workers
+# Includes: n8n (UI + API), Workers (execution), Redis (queue), PostgreSQL (storage), Caddy (proxy)
+
+name: n8n-with-workers
+
+networks:
+  app-network:
+    driver: bridge
+
+volumes:
+  n8n-data:       # n8n workflows and configuration
+  redis-data:     # Redis persistent queue storage
+  postgres-data:  # PostgreSQL database files
+  caddy-data:     # SSL certificates and Caddy config
+  caddy-config:   # Caddy runtime configuration
+
+services:
+  # Queue system for job distribution and retry handling
+  redis:
+    container_name: redis
+    image: redis:7-alpine
+    restart: unless-stopped
+    command: redis-server --appendonly yes --maxmemory 512mb --maxmemory-policy allkeys-lru
+    volumes:
+      - redis-data:/data
+    networks: [app-network]
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 3
+
+  # n8n Main Instance: Handles UI, API, and triggers. Routes workflow executions to queue
+  n8n:
+    container_name: n8n
+    image: n8nio/n8n:latest
+    user: "1000:1000"
+    restart: unless-stopped
+    environment:
+      # Core Settings
+      - GENERIC_TIMEZONE=${GENERIC_TIMEZONE:-Europe/Berlin}
+      - N8N_ENCRYPTION_KEY=${N8N_ENCRYPTION_KEY}
+      - WEBHOOK_URL=https://${DOMAIN:-localhost}/
+      - N8N_ENFORCE_SETTINGS_FILE_PERMISSIONS=false
+      - N8N_RUNNERS_ENABLED=true
+      - OFFLOAD_MANUAL_EXECUTIONS_TO_WORKERS=true
+      - NODE_ENV=production
+      - N8N_DISABLE_UI=${N8N_DISABLE_UI:-false}
+
+      # Users & Auth
+      - N8N_USER_MANAGEMENT_DISABLED=false
+      - N8N_BASIC_AUTH_ACTIVE=false
+      - N8N_USER_FOLDER=/home/node/.n8n
+
+      # Database Connection
+      - DB_TYPE=postgresdb
+      - DB_POSTGRESDB_HOST=postgres
+      - DB_POSTGRESDB_PORT=5432
+      - DB_POSTGRESDB_USER=postgres
+      - DB_POSTGRESDB_PASSWORD=${POSTGRES_PASSWORD}
+      - DB_POSTGRESDB_DATABASE=postgres
+      - DB_POSTGRESDB_SCHEMA=n8n_data
+      - DATABASE_URL=postgresql://postgres:${POSTGRES_PASSWORD}@postgres:5432/postgres?schema=n8n_data
+
+      # Queue Settings
+      - EXECUTIONS_MODE=queue
+      - QUEUE_BULL_REDIS_HOST=redis
+      - QUEUE_BULL_REDIS_PORT=6379
+      - QUEUE_BULL_REDIS_DB=2
+      - QUEUE_HEALTH_CHECK_ACTIVE=true
+
+      # Data Management
+      - EXECUTIONS_DATA_PRUNE=true
+      - EXECUTIONS_DATA_MAX_AGE=168         # Keep 7 days of execution history
+      - EXECUTIONS_DATA_PRUNE_MAX_COUNT=10000
+      - N8N_TEMPLATES_ENABLED=true
+      - N8N_PUBLIC_API_DISABLED=false
+
+    volumes:
+      - n8n-data:/home/node/.n8n
+    networks: [app-network]
+    depends_on:
+      postgres: { condition: service_healthy }
+      redis: { condition: service_healthy }
+    healthcheck:
+      test: ["CMD", "wget", "--no-verbose", "--tries=1", "--spider", "http://localhost:5678/healthz"]
+      interval: 30s
+      timeout: 10s
+      start_period: 60s
+      retries: 3
+
+  # n8n Worker: Executes workflows from Redis queue. Scale horizontally by adding more workers
+  n8n-worker:
+    container_name: n8n-worker
+    image: n8nio/n8n:latest
+    user: "1000:1000"
+    restart: unless-stopped
+    command: worker
+    environment:
+      # Core Settings (must match main n8n instance)
+      - GENERIC_TIMEZONE=${GENERIC_TIMEZONE:-Europe/Berlin}
+      - N8N_ENCRYPTION_KEY=${N8N_ENCRYPTION_KEY}
+      - N8N_ENFORCE_SETTINGS_FILE_PERMISSIONS=false
+
+      # Database Connection (same as main instance)
+      - DB_TYPE=postgresdb
+      - DB_POSTGRESDB_HOST=postgres
+      - DB_POSTGRESDB_PORT=5432
+      - DB_POSTGRESDB_USER=postgres
+      - DB_POSTGRESDB_PASSWORD=${POSTGRES_PASSWORD}
+      - DB_POSTGRESDB_DATABASE=postgres
+      - DB_POSTGRESDB_SCHEMA=n8n_data
+      - DATABASE_URL=postgresql://postgres:${POSTGRES_PASSWORD}@postgres:5432/postgres?schema=n8n_data
+
+      # Queue Connection (pulls jobs from Redis)
+      - EXECUTIONS_MODE=queue
+      - QUEUE_BULL_REDIS_HOST=redis
+      - QUEUE_BULL_REDIS_PORT=6379
+      - QUEUE_BULL_REDIS_DB=2
+      - QUEUE_HEALTH_CHECK_ACTIVE=true
+
+    volumes:
+      - n8n-data:/home/node/.n8n
+    networks: [app-network]
+    depends_on:
+      postgres: { condition: service_healthy }
+      redis: { condition: service_healthy }
+      n8n: { condition: service_healthy }
+    healthcheck:
+      test: ["CMD", "wget", "--no-verbose", "--tries=1", "--spider", "http://localhost:5678/healthz"]
+      interval: 30s
+      timeout: 10s
+      start_period: 30s
+      retries: 3
+
+  # PostgreSQL Database: Stores workflows, credentials, and execution data
+  postgres:
+    container_name: postgres
+    image: postgres:15
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+      POSTGRES_HOST_AUTH_METHOD: trust
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+    networks: [app-network]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  # Caddy Reverse Proxy: SSL/TLS termination and routing to n8n
+  caddy:
+    container_name: caddy
+    image: caddy:2-alpine
+    restart: unless-stopped
+    ports:
+      - "80:80"      # HTTP traffic
+      - "443:443"    # HTTPS traffic
+      - "443:443/udp" # HTTP/3 support
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile
+      - caddy-data:/data                    # SSL certificate storage
+      - caddy-config:/config
+    networks: [app-network]
+    depends_on:
+      n8n: { condition: service_healthy }
+    environment:
+      - DOMAIN=${DOMAIN:-localhost}
+      - EMAIL=${CADDY_EMAIL:-}
